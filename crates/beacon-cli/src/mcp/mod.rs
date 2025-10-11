@@ -4,14 +4,14 @@
 //! providing a standardized interface for AI models to interact with
 //! the task planning system.
 
-use std::{future::Future, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Result;
 use beacon_core::{Planner, PlannerError};
 use log::{debug, error, info};
 use rmcp::{
     ErrorData as McpError, ErrorData, RoleServer, ServerHandler,
-    handler::server::{router::tool::ToolRouter, tool::Parameters},
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
         GetPromptRequestParam, GetPromptResult, Implementation, ListPromptsResult,
         PaginatedRequestParam, ProtocolVersion, ServerCapabilities, ServerInfo,
@@ -212,6 +212,9 @@ impl ServerHandler for BeaconMcpServer {
             server_info: Implementation {
                 name: "beacon".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
+                title: Some("Beacon".to_string()),
+                website_url: Some("https://github.com/0x6b/b".to_string()),
+                icons: None,
             },
             instructions: Some(r#"Beacon is a task planning and management system that helps organize work into structured plans with actionable steps.
 

@@ -10,7 +10,7 @@ use beacon_core::{
 use log::debug;
 use rmcp::{
     ErrorData, ErrorData as McpError, RoleServer,
-    handler::server::tool::Parameters,
+    handler::server::wrapper::Parameters,
     model::{
         CallToolResult, Content, GetPromptRequestParam, GetPromptResult, ListPromptsResult,
         PaginatedRequestParam, Prompt, PromptArgument, PromptMessage, PromptMessageContent,
@@ -406,6 +406,7 @@ impl McpHandlers {
                             .iter()
                             .map(|arg| PromptArgument {
                                 name: arg.name.clone(),
+                                title: Some(arg.name.clone()),
                                 description: Some(arg.description.clone()),
                                 required: Some(arg.required),
                             })
