@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use beacon_core::{
     CreateResult, Id, OperationStatus, Planner, StepStatus, UpdateResult, params::*,
 };
@@ -25,7 +25,7 @@ impl Cli {
         match command {
             Create(args) => self.create_plan(&args.into()).await,
             List(args) => self.list_plans(&args.into()).await,
-            Show(args) => self.show_plan(&args.into()).await,
+            Show(args) => self.show_plan(&args).await,
             Archive(args) => self.archive_plan(&args.into()).await,
             Unarchive(args) => self.unarchive_plan(&args.into()).await,
             Delete(args) => self.delete_plan(&args.into()).await,
@@ -45,7 +45,7 @@ impl Cli {
         }
     }
 
-    /// Handle plan list command  
+    /// Handle plan list command
     pub async fn list_plans(&self, params: &ListPlans) -> Result<()> {
         let plan_summaries = self
             .planner
@@ -79,13 +79,51 @@ impl Cli {
     }
 
     /// Handle plan show command
-    async fn show_plan(&self, params: &Id) -> Result<()> {
-        let plan = self
-            .planner
-            .get_plan(params)
-            .await
-            .context("Failed to get plan")?
-            .ok_or_else(|| anyhow::anyhow!("Plan with ID {} not found", params.id))?;
+    async fn show_plan(&self, args: &ShowPlanArgs) -> Result<()> {
+        let plan = match args.id {
+            Some(id) => {
+                // Show plan by ID
+                let params = Id { id };
+                self.planner
+                    .get_plan(&params)
+                    .await
+                    .context("Failed to get plan")?
+                    .ok_or_else(|| anyhow!("Plan with ID {} not found", id))?
+            }
+            None => {
+                // Show latest plan in current directory
+                let current_dir = std::env::current_dir()
+                    .context("Failed to get current directory")?
+                    .to_string_lossy()
+                    .to_string();
+
+                let params = SearchPlans {
+                    directory: current_dir.clone(),
+                    archived: false,
+                };
+
+                let mut plans = self
+                    .planner
+                    .search_plans_by_directory(&params)
+                    .await
+                    .context("Failed to search plans")?;
+
+                if plans.is_empty() {
+                    return Err(anyhow!(
+                        "No active plans found in directory: {}",
+                        current_dir
+                    ));
+                }
+
+                // Sort by updated_at descending (most recent first)
+                plans.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+                plans
+                    .into_iter()
+                    .next()
+                    .expect("plans is not empty, checked above")
+            }
+        };
 
         self.renderer.render(&plan);
 
@@ -99,7 +137,7 @@ impl Cli {
             .archive_plan(params)
             .await
             .with_context(|| format!("Failed to archive plan {}", params.id))?
-            .ok_or_else(|| anyhow::anyhow!("Plan with ID {} not found", params.id))?;
+            .ok_or_else(|| anyhow!("Plan with ID {} not found", params.id))?;
 
         let message = format!(
             "Archived plan '{}' (ID: {}). Use 'beacon plan unarchive {}' to restore.",
@@ -129,7 +167,7 @@ impl Cli {
             .delete_plan(args)
             .await
             .with_context(|| format!("Failed to delete plan {}", &args.id))?
-            .ok_or_else(|| anyhow::anyhow!("Plan with ID {} not found", &args.id))?;
+            .ok_or_else(|| anyhow!("Plan with ID {} not found", &args.id))?;
 
         let message = format!(
             "Permanently deleted plan '{}' (ID: {}). This action cannot be undone.",
@@ -188,7 +226,6 @@ impl Cli {
 
     /// Handle step update command
     async fn update_step(&self, params: &UpdateStep) -> Result<()> {
-        // Check if we have anything to update
         if params.status.is_none()
             && params.title.is_none()
             && params.description.is_none()
@@ -196,7 +233,7 @@ impl Cli {
             && params.references.is_none()
             && params.result.is_none()
         {
-            return Err(anyhow::anyhow!(
+            return Err(anyhow!(
                 "No updates specified. Use --status, --title, --description, --acceptance-criteria, --references, or --result"
             ));
         }
@@ -208,35 +245,29 @@ impl Cli {
         if let StepStatus::Done = status
             && params.result.is_none()
         {
-            return Err(anyhow::anyhow!(
+            return Err(anyhow!(
                 "Result description is required when marking a step as done. Use --result to describe what was accomplished."
             ));
         }
 
         // Build list of changes made for display
-        let mut changes = Vec::new();
-        if params.status.is_some() {
-            changes.push("status".to_string());
-        }
-        if params.title.is_some() {
-            changes.push("title".to_string());
-        }
-        if params.description.is_some() {
-            changes.push("description".to_string());
-        }
-        if params.acceptance_criteria.is_some() {
-            changes.push("acceptance criteria".to_string());
-        }
-        if params.references.is_some() {
-            changes.push("references".to_string());
-        }
+        let changes = [
+            ("status", params.status.is_some()),
+            ("title", params.title.is_some()),
+            ("description", params.description.is_some()),
+            ("acceptance criteria", params.acceptance_criteria.is_some()),
+            ("references", params.references.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, exists)| exists.then(|| name.to_string()))
+        .collect();
 
         let updated_step = self
             .planner
             .update_step_validated(params)
             .await
             .with_context(|| format!("Failed to update step {}", params.id))?
-            .ok_or_else(|| anyhow::anyhow!("Step with ID {} not found", params.id))?;
+            .ok_or_else(|| anyhow!("Step with ID {} not found", params.id))?;
 
         let result = UpdateResult::with_changes(updated_step, changes);
         self.renderer.render(&result);
@@ -251,7 +282,7 @@ impl Cli {
             .get_step(params)
             .await
             .context("Failed to get step")?
-            .ok_or_else(|| anyhow::anyhow!("Step with ID {} not found", params.id))?;
+            .ok_or_else(|| anyhow!("Step with ID {} not found", params.id))?;
 
         self.renderer.render(&step);
 
@@ -354,17 +385,13 @@ impl From<ListPlansArgs> for ListPlans {
 /// Display comprehensive information about a plan including its title,
 /// description, directory, creation/modification timestamps, and all associated
 /// steps with their current status and details.
+///
+/// If no ID is provided, searches for the latest plan in the current directory.
 #[derive(Parser)]
 pub struct ShowPlanArgs {
-    /// ID of the plan to display
-    #[arg(help = "Unique identifier of the plan to show details for")]
-    pub id: u64,
-}
-
-impl From<ShowPlanArgs> for Id {
-    fn from(val: ShowPlanArgs) -> Self {
-        Id { id: val.id }
-    }
+    /// ID of the plan to display (if not provided, shows latest plan in current directory)
+    #[arg(help = "Unique identifier of the plan to show details for (optional: searches for latest in current directory if omitted)")]
+    pub id: Option<u64>,
 }
 
 /// Archive a plan
